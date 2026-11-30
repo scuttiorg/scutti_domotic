@@ -17,6 +17,7 @@ import { reglagesManquants, ENTRE_DEUX_ESSAIS } from './rapports.js';
 import { suivreFenetre, enchaine, relevesEnchaines, SUIVI_VIDE } from './fenetre.js';
 import { vitesseMesuree, apprendre } from './vitesse.js';
 import { instant, dateDe } from './horloge.js';
+import { capteursMuets, recuperation, ESSAIS_VIDES, OUVERTURE_S } from './capteursMuets.js';
 import {
   causeDuDemarrage, lireCycle, ecrireCycle, relanceZigbeeDue, mesuresSysteme, bootId, redemarrageReseauLe,
   etatMiseAJour, deposerDemande,
@@ -614,6 +615,46 @@ function surveiller() {
     relances.suite += 1;
     console.warn(`[santé] Zigbee2MQTT ou Mosquitto ne répond plus : relance n° ${relances.suite} demandée`);
     envoyerEtat();
+  }
+  rattraperLesCapteurs(maintenant);
+}
+
+/** Ce qui a été tenté pour les capteurs muets depuis qu'ils répondaient tous (capteursMuets.js). */
+let essaisCapteurs = ESSAIS_VIDES;
+
+/**
+ * Un capteur qui compte et qui se tait, alors que Zigbee répond : on
+ * l'interroge, on ouvre le réseau pour qu'il y revienne, puis on relance
+ * Zigbee2MQTT, de plus en plus rarement (capteursMuets.js). Les radiateurs,
+ * eux, restent coupés tant qu'aucun capteur ne répond.
+ */
+function rattraperLesCapteurs(maintenant) {
+  const noms = [...state.values()].flatMap((s) => capteursDe(s.piece)
+    .filter((c) => c.nom && c.compte !== false).map((c) => c.nom));
+  const vus = new Map([...mesures].map(([nom, m]) => [nom, m.vu]));
+  const muets = capteursMuets(noms, vus, passerelleDemarree, maintenant);
+  const muetDepuis = muets.length ? Math.min(...muets.map((c) => c.depuis)) : null;
+  const avant = essaisCapteurs;
+  const r = recuperation({
+    muetDepuis, zigbee: liaison().zigbee, appairage: appairageJusqua > Date.now(), essais: avant, maintenant,
+  });
+  essaisCapteurs = r.essais;
+  if (!muets.length && avant.ouvertures + avant.relances > 0) {
+    console.log(`[capteurs] tous répondent de nouveau, après ${avant.ouvertures} ouverture(s) du réseau et ${avant.relances} relance(s)`);
+  }
+  if (!r.ouvrir && !r.relancer) return;
+  const qui = muets.map((c) => c.nom).join(', ');
+  const minutes = Math.round((maintenant - muetDepuis) / 60_000);
+  for (const c of muets) interroger(c.nom, ['temperature']);
+  if (r.relancer && deposerDemande(config.dossierEtat, 'zigbee')) {
+    relances.derniere = maintenant;
+    console.warn(`[capteurs] ${qui} muet depuis ${minutes} min : relance de Zigbee2MQTT demandée (n° ${r.essais.relances})`);
+    envoyerEtat();
+  }
+  if (r.ouvrir) {
+    requeteBridge('permit_join', { time: OUVERTURE_S })
+      .then(() => console.warn(`[capteurs] ${qui} muet depuis ${minutes} min : réseau ouvert ${OUVERTURE_S} s pour qu'il revienne (n° ${r.essais.ouvertures})`))
+      .catch((e) => console.warn('[capteurs] ouverture du réseau refusée :', e.message));
   }
 }
 
