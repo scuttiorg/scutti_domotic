@@ -40,6 +40,16 @@ export function deduireType(definition) {
 }
 
 /**
+ * La qualité de liaison que Zigbee2MQTT joint à chaque message
+ * (`linkquality`, 0 à 255), ou null. Elle vient du dernier saut radio : pour
+ * un thermomètre relayé par une prise, c'est le lien thermomètre-prise.
+ */
+export function lienLu(payload) {
+  const v = payload?.linkquality;
+  return Number.isInteger(v) && v >= 0 && v <= 255 ? v : null;
+}
+
+/**
  * La liste à envoyer à Scutti, depuis `bridge/devices` et ce que les
  * appareils ont dit d'eux-mêmes depuis le démarrage.
  *
@@ -61,6 +71,7 @@ export function construireAppareils(devices, vus = new Map()) {
         // Ce que mesure une prise (puissance.js) : watts et compteur en kWh.
         puissance: typeof vu.puissance === 'number' ? vu.puissance : null,
         energie: typeof vu.energie === 'number' ? vu.energie : null,
+        lien: typeof vu.lien === 'number' ? vu.lien : null,
         vu_le: vu.vuLe ?? null,
       };
     });

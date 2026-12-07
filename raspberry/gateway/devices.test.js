@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deduireType, construireAppareils, signature } from './devices.js';
+import { deduireType, construireAppareils, signature, lienLu } from './devices.js';
 
 test('un appareil qui mesure une température est un capteur', () => {
   const definition = { exposes: [{ property: 'temperature', access: 1 }, { property: 'battery', access: 1 }] };
@@ -90,4 +90,21 @@ test('une prise qui mesure dit sa puissance et son compteur', () => {
   assert.equal(prise.puissance, 1486);
   assert.equal(prise.energie, 12.4);
   assert.equal(signature([prise]), signature([{ ...prise, puissance: 0, energie: 13 }]), 'la puissance ne change pas le réseau');
+});
+
+test('la qualité de liaison part avec l’appareil, et ne change pas la signature', () => {
+  const devices = [{ type: 'Router', ieee_address: '0x0004', friendly_name: 'scutti/priseradiateurpich', definition: { exposes: [{ property: 'state', access: 7 }] } }];
+  const [appareil] = construireAppareils(devices, new Map([['scutti/priseradiateurpich', { lien: 36 }]]));
+  assert.equal(appareil.lien, 36);
+  assert.equal(signature([appareil]), signature(construireAppareils(devices)));
+  assert.equal(construireAppareils(devices)[0].lien, null);
+});
+
+test('la qualité de liaison se lit de linkquality, entre 0 et 255', () => {
+  assert.equal(lienLu({ linkquality: 120 }), 120);
+  assert.equal(lienLu({ linkquality: 0 }), 0);
+  assert.equal(lienLu({ linkquality: 300 }), null);
+  assert.equal(lienLu({ linkquality: '120' }), null);
+  assert.equal(lienLu({}), null);
+  assert.equal(lienLu(null), null);
 });
