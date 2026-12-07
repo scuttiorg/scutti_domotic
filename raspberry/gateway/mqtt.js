@@ -1,6 +1,7 @@
 import mqtt from 'mqtt';
 import config from './config.js';
 import { instant } from './horloge.js';
+import { estRejoue } from './rejeu.js';
 
 const { url, username, password, baseTopic } = config.mqtt;
 const client = mqtt.connect(url, { username, password });
@@ -84,6 +85,14 @@ client.on('message', (topic, buffer) => {
   }
 
   if (name.startsWith('bridge/') || name.endsWith('/set')) return;
+
+  // Rejoué par Zigbee2MQTT à son démarrage, sans que l'appareil ait parlé
+  // (rejeu.js) : ni mesure, ni signe de vie. Sinon un thermomètre muet
+  // passe pour vivant à chaque relance, et la pièce n'est plus chauffée.
+  if (payload && estRejoue(payload)) {
+    console.warn(`[mqtt] ${name} : état rejoué (entendu le ${payload.last_seen}), ignoré`);
+    return;
+  }
 
   // Tout ce qu'un appareil publie dit au moins qu'il est vivant : la date et
   // la batterie en viennent, et elles ne sont pas dans `bridge/devices`.
