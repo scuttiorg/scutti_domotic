@@ -5,8 +5,9 @@ import config from './config.js';
 import { subscribe, unsubscribe, suivre, nePlusSuivre, interroger, setPlug, onInventaire, onVu, requeteBridge, liaison, onLiaison } from './mqtt.js';
 import { puissanceLue, energieLue, puissanceMesuree, mesuresDesPrises, mesureValable } from './puissance.js';
 import { consigneEnVigueur, doitChauffer, capteursDe, prisesDe, prisesAPoser, mesurePiece, FUSEAU } from './thermostat.js';
+import { chauffeDeSecours, MINUTES_PAR_HEURE } from './secours.js';
 import { fetchConfiguration, pushReleves, fetchCommandes, ackCommande, putAppareils, echanger, putEtat } from './scutti.js';
-import { construireAppareils, signature } from './devices.js';
+import { construireAppareils, signature, lienLu } from './devices.js';
 import EtatLocal from './local.js';
 import { valeur } from './fusion.js';
 import { demarrerInterfaceLocale } from './web.js';
@@ -226,8 +227,14 @@ function reguler(s) {
   const vivant = capteurVivant(s);
   suivreLaFenetre(s, mesurer(s));
   const consigne = capteurVivant(s) ? consigneDe(s) : null;
-  const chauffer = doitChauffer(consigne, s.temperature, s.chauffe, s.piece.hysteresis);
-  if (vivant && !capteurVivant(s)) console.warn(`[${s.piece.nom}] capteurs muets → coupure de sécurité`);
+  // Sans mesure, le hors gel de secours (secours.js) : un petit rythme fixe,
+  // plutôt qu'une pièce qui refroidit jusqu'au retour du thermomètre.
+  const chauffer = capteurVivant(s)
+    ? doitChauffer(consigne, s.temperature, s.chauffe, s.piece.hysteresis)
+    : chauffeDeSecours(s.piece);
+  if (vivant && !capteurVivant(s)) {
+    console.warn(`[${s.piece.nom}] capteurs muets → hors gel de secours, ${MINUTES_PAR_HEURE} min par heure`);
+  }
   if (chauffer !== s.chauffe) {
     noterChauffe(s, chauffer);
     s.chauffe = chauffer;
@@ -461,6 +468,9 @@ onVu((nom, payload) => {
     puissance: puissance ?? precedent.puissance,
     puissanceLe: puissance !== null ? maintenant : precedent.puissanceLe,
     energie: energieLue(payload) ?? precedent.energie,
+    // La qualité de la liaison radio (0 à 255) au dernier message : un lien
+    // qui faiblit se voit dans Scutti avant que l'appareil décroche.
+    lien: lienLu(payload) ?? precedent.lien,
     vuLe: maintenant,
   });
   // La date et la batterie partent elles aussi, au plancher : sans cela,
@@ -624,9 +634,9 @@ let essaisCapteurs = ESSAIS_VIDES;
 
 /**
  * Un capteur qui compte et qui se tait, alors que Zigbee répond : on
- * l'interroge, on ouvre le réseau pour qu'il y revienne, puis on relance
- * Zigbee2MQTT, de plus en plus rarement (capteursMuets.js). Les radiateurs,
- * eux, restent coupés tant qu'aucun capteur ne répond.
+ * l'interroge et on ouvre le réseau pour qu'il y revienne, de plus en plus
+ * rarement (capteursMuets.js). La pièce, elle, est tenue en hors gel
+ * (secours.js) tant qu'aucun capteur ne répond.
  */
 function rattraperLesCapteurs(maintenant) {
   const noms = [...state.values()].flatMap((s) => capteursDe(s.piece)
@@ -639,23 +649,16 @@ function rattraperLesCapteurs(maintenant) {
     muetDepuis, zigbee: liaison().zigbee, appairage: appairageJusqua > Date.now(), essais: avant, maintenant,
   });
   essaisCapteurs = r.essais;
-  if (!muets.length && avant.ouvertures + avant.relances > 0) {
-    console.log(`[capteurs] tous répondent de nouveau, après ${avant.ouvertures} ouverture(s) du réseau et ${avant.relances} relance(s)`);
+  if (!muets.length && avant.ouvertures > 0) {
+    console.log(`[capteurs] tous répondent de nouveau, après ${avant.ouvertures} ouverture(s) du réseau`);
   }
-  if (!r.ouvrir && !r.relancer) return;
+  if (!r.ouvrir) return;
   const qui = muets.map((c) => c.nom).join(', ');
   const minutes = Math.round((maintenant - muetDepuis) / 60_000);
   for (const c of muets) interroger(c.nom, ['temperature']);
-  if (r.relancer && deposerDemande(config.dossierEtat, 'zigbee')) {
-    relances.derniere = maintenant;
-    console.warn(`[capteurs] ${qui} muet depuis ${minutes} min : relance de Zigbee2MQTT demandée (n° ${r.essais.relances})`);
-    envoyerEtat();
-  }
-  if (r.ouvrir) {
-    requeteBridge('permit_join', { time: OUVERTURE_S })
-      .then(() => console.warn(`[capteurs] ${qui} muet depuis ${minutes} min : réseau ouvert ${OUVERTURE_S} s pour qu'il revienne (n° ${r.essais.ouvertures})`))
-      .catch((e) => console.warn('[capteurs] ouverture du réseau refusée :', e.message));
-  }
+  requeteBridge('permit_join', { time: OUVERTURE_S })
+    .then(() => console.warn(`[capteurs] ${qui} muet depuis ${minutes} min : réseau ouvert ${OUVERTURE_S} s pour qu'il revienne (n° ${r.essais.ouvertures})`))
+    .catch((e) => console.warn('[capteurs] ouverture du réseau refusée :', e.message));
 }
 
 /**
